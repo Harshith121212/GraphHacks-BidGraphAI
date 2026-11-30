@@ -93,26 +93,27 @@ class BidGraphMCPAgent:
             or os.getenv("OPENROUTER_API_KEY_BETA")
             or self.alpha_key
         )
+        if self.alpha_key and self.alpha_key.startswith("your_"):
+            self.alpha_key = None
+        if self.beta_key and self.beta_key.startswith("your_"):
+            self.beta_key = self.alpha_key
 
-        try:
+        self.client_alpha = None
+        self.client_beta = None
+        if self.alpha_key:
             self.client_alpha = AsyncOpenAI(
                 base_url="https://openrouter.ai/api/v1",
                 api_key=self.alpha_key,
+                max_retries=1,
             )
-            logger.info("Initialized Agent Alpha (NVIDIA Nemotron 3.5 Super VL via OpenRouter Key 1)")
-        except Exception as exc:
-            logger.warning("Could not initialize Agent Alpha OpenRouter client: %s", exc)
-            self.client_alpha = None
-
-        try:
+        if self.beta_key:
             self.client_beta = AsyncOpenAI(
                 base_url="https://openrouter.ai/api/v1",
                 api_key=self.beta_key,
+                max_retries=1,
             )
-            logger.info("Initialized Agent Beta (NVIDIA Nemotron 3.5 Super VL via OpenRouter Key 2)")
-        except Exception as exc:
-            logger.warning("Could not initialize Agent Beta OpenRouter client: %s", exc)
-            self.client_beta = None
+        if not self.client_alpha and not self.client_beta:
+            logger.warning("OpenRouter AI disabled: configure OPENROUTER_API_KEY or OPENROUTER_API_KEY_ALPHA/BETA")
 
         self.llm = None
         self.nemotron_llm = None
@@ -163,19 +164,20 @@ class BidGraphMCPAgent:
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": prompt},
                     ],
-                    max_tokens=max_tokens,
+                    max_tokens=max(max_tokens, 512),
                     temperature=temperature,
+                    extra_body={"reasoning": {"enabled": False}},
                 ),
-                timeout=7.0
+                timeout=45.0
             )
-            choice = res.choices[0]
-            msg = choice.message
-            content = msg.content
-            if content and content.strip():
-                return content.strip()
-            reasoning = getattr(msg, "reasoning", None)
-            if reasoning and reasoning.strip():
-                return reasoning.strip()
+            if not res.choices:
+                logger.warning("OpenRouter returned no completion choices")
+                return None
+            msg = res.choices[0].message
+            content = _extract_llm_text(msg.content)
+            if content:
+                return content
+            logger.warning("OpenRouter returned no visible answer (finish_reason=%s)", res.choices[0].finish_reason)
             return None
         except Exception as exc:
             err_str = str(exc)
